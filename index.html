@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QRbro</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { background: #fff; color: #161616; font: 15px/1.5 ui-monospace, Menlo, Consolas, monospace;
+         min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+  main { width: min(440px, 100%); text-align: center; }
+  h1 { font-size: 1rem; font-weight: 500; }
+  #stage { min-height: 390px; display: grid; place-items: center; margin: 24px 0; }
+  #art svg { border: 1px solid #161616; width: 370px; max-width: 100%; fill: #161616; font: 13px ui-monospace, Menlo, Consolas, monospace; text-anchor: middle; dominant-baseline: central; }
+  #art { width: 100%; display: grid; place-items: center; }
+  canvas { width: 300px; max-width: 100%; image-rendering: pixelated; }
+  [hidden] { display: none !important; }
+  form { display: flex; border-bottom: 1px solid #161616; }
+  input { flex: 1; min-width: 0; border: 0; font: inherit; padding: 10px 0; }
+  button { border: 0; background: none; font: inherit; cursor: pointer; padding: 10px; }
+  button:hover { text-decoration: underline; }
+  input:focus-visible, button:focus-visible { outline: 2px solid #161616; outline-offset: 2px; }
+  #msg { min-height: 1.5em; margin-top: 12px; color: #666; }
+</style>
+</head>
+<body>
+<main>
+  <h1>URL to QR code</h1>
+  <div id="stage">
+    <div id="art">
+<svg viewBox="0 0 300 300" role="img" aria-label="Game of Life in ASCII characters"></svg>
+</div>
+    <canvas id="qr" hidden aria-label="Generated QR code"></canvas>
+  </div>
+  <form id="form">
+    <input id="url" placeholder="https://example.com" aria-label="URL" autocomplete="off">
+    <button>Create</button>
+  </form>
+  <p id="msg" aria-live="polite"></p>
+  <button id="save" hidden>Download PNG</button>
+</main>
+<script>
+// Game of Life in ASCII: evolves on its own, grows under the pointer, speeds up before a new code
+(() => {
+  const art = document.getElementById("art"), form = document.getElementById("form");
+  const svg = art.querySelector("svg"), cells = [];
+  for (let y = 6; y < 300; y += 12) for (let x = 6; x < 300; x += 12) {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    el.setAttribute("x", x); el.setAttribute("y", y);
+    svg.appendChild(el);
+    cells.push({ el, x, y });
+  }
+  // Conway's Game of Life on a 25 x 25 grid whose edges wrap around
+  const N = 25;
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let grid = [], seen = [], boost = 0, tick = 0;
+  const seed = () => { grid = cells.map(() => Math.random() < 0.3 ? 1 : 0); seen = []; };
+  const paint = () => cells.forEach((c, i) => {
+    const size = grid[i] ? 9.5 : 2; // 12-unit cells, so live squares keep a gap
+    c.el.setAttribute("x", c.x - size / 2);
+    c.el.setAttribute("y", c.y - size / 2);
+    c.el.setAttribute("width", size);
+    c.el.setAttribute("height", size);
+  });
+  function step() {
+    const next = grid.map((v, i) => {
+      const x = i % N, y = i / N | 0;
+      let n = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++)
+        if ((dx || dy) && grid[(y + dy + N) % N * N + (x + dx + N) % N]) n++;
+      // 2 = newborn, 1 = survivor, 0 = empty
+      return v ? (n === 2 || n === 3 ? 1 : 0) : (n === 3 ? 2 : 0);
+    });
+    grid = next;
+    // Start over if the board dies out or falls into a loop
+    const key = grid.map(v => v ? 1 : 0).join("");
+    if (!key.includes("1") || seen.includes(key)) seed();
+    else { seen.push(key); if (seen.length > 30) seen.shift(); }
+  }
+  seed();
+  paint();
+  // Draw new life by moving or tapping over the square
+  const sow = e => {
+    const box = svg.getBoundingClientRect();
+    const x = (e.clientX - box.left) / box.width * N | 0, y = (e.clientY - box.top) / box.height * N | 0;
+    for (let i = 0; i < 5; i++) {
+      const px = (x + (Math.random() * 3 | 0) - 1 + N) % N, py = (y + (Math.random() * 3 | 0) - 1 + N) % N;
+      grid[py * N + px] = 2;
+    }
+    paint();
+  };
+  svg.addEventListener("pointermove", sow);
+  svg.addEventListener("pointerdown", sow);
+  if (still) return;
+  setInterval(() => {
+    if (art.hidden) return;
+    if (++tick % 3 && boost < Date.now()) return; // faster while encoding
+    step();
+    paint();
+  }, 60);
+
+  let ready = false;
+  form.addEventListener("submit", e => {
+    if (ready || !document.getElementById("url").value.trim()) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    art.hidden = false;
+    document.getElementById("qr").hidden = true;
+    document.getElementById("save").hidden = true;
+    document.getElementById("msg").textContent = "Encoding…";
+    boost = Date.now() + 900;
+    clearTimeout(form.timer);
+    form.timer = setTimeout(() => { ready = true; form.requestSubmit(); ready = false; }, 900);
+  }, true);
+})();
+</script>
+<script>
+// QR encoder: byte mode, error correction level M, versions 1-40
+const ECC = [0,10,16,26,18,24,16,18,22,22,26,30,22,22,24,24,28,28,26,26,26,26,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28];
+const BLOCKS = [0,1,1,1,2,2,4,4,4,5,5,5,8,9,9,10,10,11,13,14,16,17,17,18,20,21,23,25,26,28,29,31,33,35,37,38,40,43,45,47,49];
+
+// Number of modules left for data and error correction
+function rawModules(v) {
+  let n = (16 * v + 128) * v + 64;
+  if (v >= 2) {
+    const a = Math.floor(v / 7) + 2;
+    n -= (25 * a - 10) * a - 55;
+    if (v >= 7) n -= 36;
+  }
+  return n;
+}
+
+// Reed-Solomon arithmetic in GF(256)
+function mul(x, y) {
+  let z = 0;
+  for (let i = 7; i >= 0; i--) {
+    z = (z << 1) ^ ((z >>> 7) * 0x11D);
+    z ^= ((y >>> i) & 1) * x;
+  }
+  return z;
+}
+function divisor(degree) {
+  const d = Array(degree).fill(0);
+  d[degree - 1] = 1;
+  let root = 1;
+  for (let i = 0; i < degree; i++) {
+    for (let j = 0; j < degree; j++) {
+      d[j] = mul(d[j], root);
+      if (j + 1 < degree) d[j] ^= d[j + 1];
+    }
+    root = mul(root, 2);
+  }
+  return d;
+}
+function remainder(data, div) {
+  const r = div.map(() => 0);
+  for (const byte of data) {
+    const f = byte ^ r.shift();
+    r.push(0);
+    div.forEach((c, i) => r[i] ^= mul(c, f));
+  }
+  return r;
+}
+
+function codewords(text) {
+  const bytes = new TextEncoder().encode(text);
+  let v = 1, cap, countBits;
+  for (; v <= 40; v++) {
+    cap = Math.floor(rawModules(v) / 8) - ECC[v] * BLOCKS[v];
+    countBits = v < 10 ? 8 : 16;
+    if (4 + countBits + bytes.length * 8 <= cap * 8) break;
+  }
+  if (v > 40) throw new Error("That link is too long for a QR code. Try a shorter one.");
+
+  const bits = [];
+  const put = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
+  put(4, 4);                       // byte mode
+  put(bytes.length, countBits);
+  bytes.forEach(b => put(b, 8));
+  put(0, Math.min(4, cap * 8 - bits.length));
+  put(0, (8 - bits.length % 8) % 8);
+  for (let pad = 0xEC; bits.length < cap * 8; pad ^= 0xEC ^ 0x11) put(pad, 8);
+  const data = [];
+  for (let i = 0; i < bits.length; i += 8) data.push(parseInt(bits.slice(i, i + 8).join(""), 2));
+
+  // Split into blocks, add error correction, interleave
+  const n = BLOCKS[v], len = ECC[v], total = Math.floor(rawModules(v) / 8);
+  const shortCount = n - total % n, shortData = Math.floor(total / n) - len;
+  const div = divisor(len), blocks = [];
+  for (let i = 0, k = 0; i < n; i++) {
+    const d = data.slice(k, k += shortData + (i < shortCount ? 0 : 1));
+    blocks.push({ d, e: remainder(d, div) });
+  }
+  const out = [];
+  for (let i = 0; i <= shortData; i++) blocks.forEach(b => { if (i < b.d.length) out.push(b.d[i]); });
+  for (let i = 0; i < len; i++) blocks.forEach(b => out.push(b.e[i]));
+  return { v, out };
+}
+
+function makeQR(text) {
+  const { v, out } = codewords(text);
+  const size = v * 4 + 17;
+  const m = Array.from({ length: size }, () => Array(size).fill(false));
+  const fixed = m.map(r => r.slice());
+  const set = (x, y, dark) => { m[y][x] = !!dark; fixed[y][x] = true; };
+  const bit = (val, i) => (val >>> i) & 1;
+
+  // Timing patterns
+  for (let i = 0; i < size; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+  // Finder patterns with separators
+  for (const [cx, cy] of [[3, 3], [size - 4, 3], [3, size - 4]])
+    for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
+      const x = cx + dx, y = cy + dy, d = Math.max(Math.abs(dx), Math.abs(dy));
+      if (x >= 0 && x < size && y >= 0 && y < size) set(x, y, d !== 2 && d !== 4);
+    }
+  // Alignment patterns
+  if (v > 1) {
+    const num = Math.floor(v / 7) + 2;
+    const step = v === 32 ? 26 : Math.ceil((v * 4 + 4) / (num * 2 - 2)) * 2;
+    const pos = [6];
+    for (let p = size - 7; pos.length < num; p -= step) pos.splice(1, 0, p);
+    pos.forEach((cx, i) => pos.forEach((cy, j) => {
+      if ((i === 0 && j === 0) || (i === 0 && j === num - 1) || (i === num - 1 && j === 0)) return;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++)
+        set(cx + dx, cy + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+    }));
+  }
+  // Version information
+  if (v >= 7) {
+    let r = v;
+    for (let i = 0; i < 12; i++) r = (r << 1) ^ ((r >>> 11) * 0x1F25);
+    const info = (v << 12) | r;
+    for (let i = 0; i < 18; i++) {
+      const a = size - 11 + i % 3, b = Math.floor(i / 3);
+      set(a, b, bit(info, i)); set(b, a, bit(info, i));
+    }
+  }
+  // Format information (level M is 00)
+  const format = mask => {
+    let r = mask;
+    for (let i = 0; i < 10; i++) r = (r << 1) ^ ((r >>> 9) * 0x537);
+    const f = ((mask << 10) | r) ^ 0x5412;
+    for (let i = 0; i <= 5; i++) set(8, i, bit(f, i));
+    set(8, 7, bit(f, 6)); set(8, 8, bit(f, 7)); set(7, 8, bit(f, 8));
+    for (let i = 9; i < 15; i++) set(14 - i, 8, bit(f, i));
+    for (let i = 0; i < 8; i++) set(size - 1 - i, 8, bit(f, i));
+    for (let i = 8; i < 15; i++) set(8, size - 15 + i, bit(f, i));
+    set(8, size - 8, true);
+  };
+  format(0); // reserve the area
+
+  // Place data in a zigzag
+  let i = 0;
+  for (let right = size - 1; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    for (let k = 0; k < size; k++) for (let j = 0; j < 2; j++) {
+      const x = right - j, y = ((right + 1) & 2) === 0 ? size - 1 - k : k;
+      if (!fixed[y][x] && i < out.length * 8) {
+        m[y][x] = !!bit(out[i >>> 3], 7 - (i & 7));
+        i++;
+      }
+    }
+  }
+
+  // Try all 8 masks and keep the lowest penalty
+  const masks = [
+    (x, y) => (x + y) % 2, (x, y) => y % 2, (x, y) => x % 3, (x, y) => (x + y) % 3,
+    (x, y) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2,
+    (x, y) => x * y % 2 + x * y % 3,
+    (x, y) => (x * y % 2 + x * y % 3) % 2,
+    (x, y) => ((x + y) % 2 + x * y % 3) % 2
+  ];
+  const apply = k => m.forEach((row, y) => row.forEach((_, x) => {
+    if (!fixed[y][x] && masks[k](x, y) === 0) row[x] = !row[x];
+  }));
+  const penalty = () => {
+    let p = 0, dark = 0;
+    const cols = m.map((_, x) => m.map(r => r[x]));
+    for (const line of [...m, ...cols]) {
+      const s = line.map(Number).join("");
+      for (const run of s.match(/0{5,}|1{5,}/g) || []) p += run.length - 2;
+      p += 40 * (("0000" + s + "0000").match(/(?=00001011101|10111010000)/g) || []).length;
+    }
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      if (m[y][x]) dark++;
+      if (x < size - 1 && y < size - 1 && m[y][x] === m[y][x + 1] &&
+          m[y][x] === m[y + 1][x] && m[y][x] === m[y + 1][x + 1]) p += 3;
+    }
+    return p + Math.floor(Math.abs(dark * 20 / (size * size) - 10)) * 10;
+  };
+  let best = 0, low = Infinity;
+  for (let k = 0; k < 8; k++) {
+    apply(k); format(k);
+    const p = penalty();
+    if (p < low) { low = p; best = k; }
+    apply(k); // undo
+  }
+  apply(best); format(best);
+  return m;
+}
+
+const $ = id => document.getElementById(id);
+$("form").addEventListener("submit", e => {
+  e.preventDefault();
+  const text = $("url").value.trim();
+  try {
+    if (!text) throw new Error("Paste a link first.");
+    const m = makeQR(text), quiet = 4, scale = 8;
+    const c = $("qr"), g = c.getContext("2d");
+    c.width = c.height = (m.length + quiet * 2) * scale;
+    g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+    g.fillStyle = "#000";
+    m.forEach((row, y) => row.forEach((d, x) => {
+      if (d) g.fillRect((x + quiet) * scale, (y + quiet) * scale, scale, scale);
+    }));
+    $("art").hidden = true; c.hidden = false; $("save").hidden = false;
+    $("msg").textContent = "Scan it with your phone camera.";
+  } catch (err) {
+    $("art").hidden = false; $("qr").hidden = true; $("save").hidden = true;
+    $("msg").textContent = err.message;
+  }
+});
+$("save").addEventListener("click", () => {
+  const a = document.createElement("a");
+  a.href = $("qr").toDataURL("image/png");
+  a.download = "qr-code.png";
+  a.click();
+});
+</script>
+</body>
+</html>
